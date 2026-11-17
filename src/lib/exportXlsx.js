@@ -1,5 +1,5 @@
 import { readBudget } from '../db/budgetActions'
-import { goalProgress, savingsPool, allocationHistory } from './savings'
+import { goalProgress, savingsPool, allocationHistory, accountFlow } from './savings'
 import { db } from '../db/db'
 import { accountBalances } from '../db/derive'
 import { formatDate } from './format'
@@ -145,21 +145,11 @@ export async function exportAllWorkbook() {
   XLSX.utils.book_append_sheet(wb, wsCats, 'By Category')
 
   // 4. By account: lifetime in/out (transfers count) + current balance.
-  const flows = new Map(accounts.map((a) => [a.id, { in: 0, out: 0 }]))
-  for (const t of txs) {
-    if (t.isAdjustment) continue // corrections aren't cash flow
-    const amt = effectiveAmount(t)
-    if (t.type === 'income') flows.get(t.accountId) && (flows.get(t.accountId).in += amt)
-    else if (t.type === 'expense') flows.get(t.accountId) && (flows.get(t.accountId).out += amt)
-    else {
-      flows.get(t.fromAccountId) && (flows.get(t.fromAccountId).out += amt)
-      flows.get(t.toAccountId) && (flows.get(t.toAccountId).in += amt)
-    }
-  }
+  const flowData = { transactions: txs, categories }
   const balances = await accountBalances()
   const acctRows = accounts.map((a) => {
-    const f = flows.get(a.id)
-    return [a.name, a.type, f.in, f.out, balances.get(a.id) ?? 0]
+    const f = accountFlow(flowData, a.id, { from: -Infinity, to: Infinity })
+    return [a.name, a.type, f.inflow, f.outflow, balances.get(a.id) ?? 0]
   })
   const wsAccts = XLSX.utils.aoa_to_sheet([
     ['Account', 'Type', 'Inflow', 'Outflow', 'Balance'],

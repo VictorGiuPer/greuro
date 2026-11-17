@@ -177,6 +177,7 @@ export async function applyBackup(obj, mode, targetDb = db) {
       ...row,
       goalId: row.goalId ? (goalIdMap.get(row.goalId) ?? null) : null,
       categoryId: row.categoryId != null ? (categoryIdMap.get(row.categoryId) ?? null) : null,
+      repaymentAccountId: row.repaymentAccountId != null ? (accountIdMap.get(row.repaymentAccountId) ?? null) : null,
       accountId: row.accountId != null ? (accountIdMap.get(row.accountId) ?? null) : null,
       fromAccountId:
         row.fromAccountId != null ? (accountIdMap.get(row.fromAccountId) ?? null) : null,

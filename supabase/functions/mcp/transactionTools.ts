@@ -19,6 +19,8 @@ const fields = z.object({
   owedAmount: z.number().nonnegative().optional(),
   paidBackNote: z.string().nullable().optional(),
   resolved: flag.optional(),
+  repaymentAccountId: id.nullable().optional(),
+  repaidAt: timestamp.nullable().optional(),
   isAdjustment: flag.optional(),
 }).strict()
 

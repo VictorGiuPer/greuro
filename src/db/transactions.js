@@ -1,6 +1,7 @@
 import { budgetAction, readBudget } from './budgetActions'
 import { db } from './db'
 import { outstandingAmount } from '../lib/txAmount'
+import { repaymentFields, validateRepayment } from '../lib/repayment'
 
 /**
  * Transaction CRUD + paged queries.
@@ -13,7 +14,7 @@ import { outstandingAmount } from '../lib/txAmount'
  * Normalize a transaction payload so only the fields relevant to its `type`
  * are populated; the others are forced to null. Keeps the store consistent.
  */
-function normalize(data) {
+function normalize(data, previous = null) {
   const type = data.type
   const base = {
     type,
@@ -54,6 +55,7 @@ function normalize(data) {
     base.paidBackNote = note || null
     base.resolved = data.resolved ? 1 : 0
   }
+  Object.assign(base, repaymentFields({ ...base, repaymentAccountId: data.repaymentAccountId, repaidAt: data.repaidAt }, previous))
   return base
 }
 
@@ -62,6 +64,7 @@ export async function addTransaction(data, options = {}) {
   if (data.goalId || data.refundOfTransactionId || budget.goals.some((g) => g.modelVersion === 2)) return (await budgetAction('transaction.add', { ...normalize(data), releases: options.releases }, options)).id
   const now = Date.now()
   const row = { ...normalize(data), createdAt: now, updatedAt: now }
+  validateRepayment(row, budget.accounts)
   return db.transactions.add(row)
 }
 
@@ -71,7 +74,8 @@ export async function updateTransaction(id, patch, options = {}) {
   const existing = await db.transactions.get(id)
   if (!existing) return
   // Re-normalize the merged record so a type change clears stale fields.
-  const merged = normalize({ ...existing, ...patch })
+  const merged = normalize({ ...existing, ...patch }, existing)
+  validateRepayment(merged, budget.accounts)
   return db.transactions.update(id, { ...merged, updatedAt: Date.now() })
 }
 

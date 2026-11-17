@@ -1,6 +1,7 @@
 // Shared by the browser and MCP. All amounts that affect funding use cents.
 import { cents, money, savingsPool, goalProgress, excluded } from './savings.js'
 import { effectiveAmount } from './txAmount.js'
+import { repaymentFields, validateRepayment } from './repayment.js'
 import { addDays, addMonthsClamped } from './dates.js'
 
 export const budgetTables = ['accounts', 'categories', 'transactions', 'scheduled', 'settings', 'goals', 'trips']
@@ -67,6 +68,9 @@ function transactionWrite(data, input, action, now) {
   tx.owedAmount = Number(tx.owedAmount || 0)
   if (!Number.isFinite(tx.owedAmount) || tx.owedAmount < 0 || tx.owedAmount > tx.amount) fail('Amount owed must be between zero and the transaction total.')
   if (tx.type !== 'expense') { tx.reimbursable = 0; tx.resolved = 0; tx.owedAmount = 0; tx.paidBackNote = null }
+  if (!tx.reimbursable) tx.resolved = 0
+  Object.assign(tx, repaymentFields(tx, old, now))
+  validateRepayment(tx, data.accounts)
   if (tx.type === 'transfer') {
     find(data, 'accounts', tx.fromAccountId); find(data, 'accounts', tx.toAccountId)
     if (tx.fromAccountId === tx.toAccountId) fail('Transfer accounts must differ.')
@@ -136,6 +140,7 @@ export function validateSavings(data) {
   }
   for (const trip of data.trips) if (trip.goalId) find(data, 'goals', trip.goalId)
   for (const tx of data.transactions) {
+    validateRepayment(tx, data.accounts)
     if (reviewed) {
       if (tx.type === 'transfer') { find(data, 'accounts', tx.fromAccountId); find(data, 'accounts', tx.toAccountId) }
       else {
@@ -245,7 +250,7 @@ export function applyBudgetAction(before, action, input = {}, options = {}) {
       if (entity === 'goal' && data.transactions.some((t) => t.goalId === old.id)) fail('Archive goals with spending history instead of deleting them.')
       if (entity === 'goal' && data.trips.some((t) => t.goalId === old.id)) fail('Unlink trips before deleting this goal.')
       if (entity === 'goal' && cents(old.earmarked) > 0 && !input.confirm) fail('Confirm releasing this goal’s money.')
-      if (entity === 'account' && [...data.transactions, ...data.scheduled].some((t) => [t.accountId, t.fromAccountId, t.toAccountId].includes(old.id))) fail('This account has transaction history or scheduled payments.')
+      if (entity === 'account' && [...data.transactions, ...data.scheduled].some((t) => [t.accountId, t.fromAccountId, t.toAccountId, t.repaymentAccountId].includes(old.id))) fail('This account has transaction history or scheduled payments.')
       if (entity === 'category' && [...data.transactions, ...data.scheduled].some((t) => t.categoryId === old.id)) fail('This category has transaction history or scheduled payments.')
       data[table] = data[table].filter((r) => r.id !== old.id)
       if (entity === 'trip') for (const tx of data.transactions) if (tx.tripId === old.id) tx.tripId = null

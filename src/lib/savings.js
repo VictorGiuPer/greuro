@@ -1,4 +1,5 @@
 import { effectiveAmount } from './txAmount.js'
+import { cashMovements } from './repayment.js'
 
 export const cents = (amount) => Math.round(Number(amount || 0) * 100)
 export const money = (amount) => amount / 100
@@ -8,11 +9,12 @@ export const excluded = (tx, data) => Boolean(tx.isAdjustment) || data.categorie
 
 export function balancesFor(data, asOf = Infinity) {
   const balances = new Map(data.accounts.map((a) => [a.id, cents(a.startingBalance) * (a.type === 'liability' ? -1 : 1)]))
-  for (const tx of data.transactions.filter((t) => t.date <= asOf)) {
-    const amount = cents(effectiveAmount(tx))
-    const apply = (id, delta) => { if (balances.has(id)) balances.set(id, balances.get(id) + delta) }
-    if (tx.type === 'transfer') { apply(tx.fromAccountId, -amount); apply(tx.toAccountId, amount) }
-    else apply(tx.accountId, tx.type === 'income' ? amount : -amount)
+  for (const tx of data.transactions) {
+    for (const movement of cashMovements(tx)) {
+      if (movement.date <= asOf && balances.has(movement.accountId)) {
+        balances.set(movement.accountId, balances.get(movement.accountId) + cents(movement.amount))
+      }
+    }
   }
   return new Map([...balances].map(([id, amount]) => [id, money(amount)]))
 }
@@ -50,29 +52,51 @@ export function averageWindowMonths(value) {
   return Number.isInteger(months) && months >= 1 && months <= 12 ? months : 3
 }
 
+// One definition for the dashboard and monthly savings allocation.
+export function periodAllocation(data, { from = -Infinity, to = Infinity } = {}) {
+  const investmentIds = new Set(data.accounts.filter((a) => a.usage === 'investment').map((a) => a.id))
+  let income = 0, expenses = 0, investments = 0
+  for (const tx of data.transactions) {
+    if (tx.date < from || tx.date > to || excluded(tx, data)) continue
+    const amount = cents(effectiveAmount(tx))
+    if (tx.type === 'income') income += amount
+    if (tx.type === 'expense') expenses += amount
+    if (tx.type === 'transfer') {
+      if (investmentIds.has(tx.toAccountId) && !investmentIds.has(tx.fromAccountId)) investments += amount
+      if (investmentIds.has(tx.fromAccountId) && !investmentIds.has(tx.toAccountId)) investments -= amount
+    }
+  }
+  return { income: money(income), expenses: money(expenses), investments: money(investments), savings: money(income - expenses - investments) }
+}
+
+export function accountFlow(data, accountId, { from, to }) {
+  let inflow = 0, outflow = 0
+  for (const tx of data.transactions) {
+    if (excluded(tx, data)) continue
+    for (const movement of cashMovements(tx)) {
+      if (movement.accountId !== accountId || movement.date < from || movement.date > to) continue
+      if (movement.amount >= 0) inflow += cents(movement.amount)
+      else outflow -= cents(movement.amount)
+    }
+  }
+  return { inflow: money(inflow), outflow: money(outflow), net: money(inflow - outflow) }
+}
+
 export function allocationHistory(data, asOf = Date.now(), timeZone = 'Europe/Brussels', options = {}) {
   const savedWindow = data.settings?.find((setting) => setting.key === 'savingsAverageMonths')?.value
   const averageMonths = averageWindowMonths(options.averageMonths ?? savedWindow)
   const [year, month] = monthKey(asOf, timeZone).split('-').map(Number)
-  const investments = new Set(data.accounts.filter((a) => a.usage === 'investment').map((a) => a.id))
   const totals = new Map()
   for (const tx of data.transactions) {
-    if (tx.date > asOf || excluded(tx, data)) continue
+    if (tx.date > asOf) continue
     const key = monthKey(tx.date, timeZone)
-    const total = totals.get(key) || { income: 0, expenses: 0, investments: 0 }
-    const amount = cents(effectiveAmount(tx))
-    if (tx.type === 'income') total.income += amount
-    if (tx.type === 'expense') total.expenses += amount
-    if (tx.type === 'transfer') {
-      if (investments.has(tx.toAccountId) && !investments.has(tx.fromAccountId)) total.investments += amount
-      if (investments.has(tx.fromAccountId) && !investments.has(tx.toAccountId)) total.investments -= amount
-    }
-    totals.set(key, total)
+    if (!totals.has(key)) totals.set(key, [])
+    totals.get(key).push(tx)
   }
   const atMonth = (offset) => {
     const key = new Date(Date.UTC(year, month - 1 + offset, 1)).toISOString().slice(0, 7)
-    const total = totals.get(key) || { income: 0, expenses: 0, investments: 0 }
-    return { key, current: offset === 0, income: money(total.income), expenses: money(total.expenses), investments: money(total.investments), savings: money(total.income - total.expenses - total.investments) }
+    const total = periodAllocation({ ...data, transactions: totals.get(key) || [] })
+    return { key, current: offset === 0, ...total }
   }
   // Keep display history independent of the completed-month average window.
   const rows = [-2, -1, 0].map(atMonth)

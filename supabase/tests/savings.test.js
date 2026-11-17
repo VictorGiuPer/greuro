@@ -13,7 +13,7 @@ async function save(data, revision) { return pg.query('select save_budget_backup
 beforeAll(async () => {
   pg = new PGlite()
   await pg.exec(`create schema auth; create role authenticated; create table auth.users(id uuid primary key); create function auth.uid() returns uuid language sql stable as $$ select nullif(current_setting('request.jwt.claim.sub', true),'')::uuid $$; grant usage on schema auth to authenticated; insert into auth.users values ('${user1}'), ('${user2}');`)
-  for (const name of ['20261011000000_budget_backups.sql', '20261020000000_granular_transactions.sql', '20261108000000_savings_integrity.sql']) await pg.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'))
+  for (const name of ['20261011000000_budget_backups.sql', '20261020000000_granular_transactions.sql', '20261108000000_savings_integrity.sql', '20261118000000_repayment_accounts.sql']) await pg.exec(await readFile(new URL(`../migrations/${name}`, import.meta.url), 'utf8'))
 }, 30000)
 beforeEach(async () => {
   await pg.exec('reset role; truncate budget_backups;')
@@ -66,5 +66,53 @@ describe('PostgreSQL savings integrity and RLS', () => {
     const d = records(); d.goals = [{ id: 1, name: 'Legacy', targetAmount: 1000 }]; d.trips = []
     await save(d)
     expect((await current()).data.data.goals[0].modelVersion).toBeUndefined()
+  })
+})
+
+
+describe('PostgreSQL repayment accounts', () => {
+  const tx = () => ({ id: 1, type: 'expense', description: 'Dinner', amount: 60, date: 1000, accountId: 2, categoryId: 1, reimbursable: 1, resolved: 1, owedAmount: 30, repaymentAccountId: 1, repaidAt: 2000 })
+  const rpc = async (action, input) => (await pg.query('select greuro_transactions($1,$2::jsonb) as result', [action, JSON.stringify(input)])).rows[0].result
+  it('validates repayment metadata even in snapshots without reviewed goals', async () => {
+    const d = records(); d.goals = []; d.trips = []; d.transactions = [tx()]
+    await save(d)
+    d.transactions[0].repaymentAccountId = 999
+    await expect(save(d)).rejects.toThrow('Repayment account')
+    d.transactions[0] = { ...tx(), repaidAt: 999 }
+    await expect(save(d)).rejects.toThrow('Repayment date')
+    d.transactions[0] = { ...tx(), resolved: 0 }
+    await expect(save(d)).rejects.toThrow('Repayment details')
+  })
+  it('uses the actual receiving account for reservation coverage', async () => {
+    const d = records()
+    d.accounts[0].type = 'liability'
+    d.accounts[1].startingBalance = 100
+    d.goals[0].earmarked = 60
+    d.transactions = [tx()]
+    // Wallet has 40 remaining; the 30 received into the liability account
+    // cannot cover an everyday savings reservation.
+    await expect(save(d)).rejects.toThrow('Release reserved')
+    d.transactions[0].repaymentAccountId = 2
+    await save(d)
+  })
+  it('accepts repayment fields in granular writes and clears them on unresolve', async () => {
+    await rpc('add', { transactions: [{ ...tx(), id: undefined }] })
+    let row = await rpc('update', { id: 1, fields: { description: 'Edited' } })
+    expect(row).toMatchObject({ repaymentAccountId: 1, repaidAt: 2000 })
+    row = await rpc('update', { id: 1, fields: { resolved: 0 } })
+    expect(row).toMatchObject({ repaymentAccountId: null, repaidAt: null })
+    row = await rpc('update', { id: 1, fields: { resolved: 1, repaymentAccountId: 2 } })
+    expect(row.repaymentAccountId).toBe(2)
+    expect(row.repaidAt).toBeGreaterThan(2000)
+    await expect(rpc('update', { id: 1, fields: { repaymentAccountId: 999 } })).rejects.toThrow('Repayment account')
+  })
+  it('keeps legacy metadata absent on ordinary edits and defaults new resolutions', async () => {
+    const d = records(); const legacy = tx(); delete legacy.repaymentAccountId; delete legacy.repaidAt
+    d.transactions = [legacy]; await save(d)
+    const row = await rpc('update', { id: 1, fields: { description: 'Edited legacy' } })
+    expect(row.repaidAt).toBeUndefined()
+    const added = await rpc('add', { transactions: [{ ...legacy, id: undefined }] })
+    expect(added[0].repaymentAccountId).toBe(2)
+    expect(added[0].repaidAt).toBeGreaterThan(2000)
   })
 })

@@ -27,7 +27,7 @@ export function getAccounts() {
  * (accountId for expense/income, fromAccountId/toAccountId for transfers).
  */
 export async function countAccountUsage(id) {
-  const references = (t) => t.accountId === id || t.fromAccountId === id || t.toAccountId === id
+  const references = (t) => t.accountId === id || t.fromAccountId === id || t.toAccountId === id || t.repaymentAccountId === id
   const [transactions, scheduled] = await Promise.all([db.transactions.filter(references).count(), db.scheduled.filter(references).count()])
   return transactions + scheduled
 }

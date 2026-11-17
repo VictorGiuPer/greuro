@@ -11,7 +11,8 @@ const AMOUNT_CLASS = {
 /**
  * A single transaction row: icon tile, two-line text, right-aligned amount.
  * The amount shown is the EFFECTIVE one (net of anything paid back), which is
- * also what every balance and statistic uses.
+ * also what spending statistics use. Account balances track the full payment
+ * and any repayment separately.
  *
  * @param categoriesById / accountsById  lookup maps for resolving labels.
  */

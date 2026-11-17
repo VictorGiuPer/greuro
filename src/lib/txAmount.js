@@ -16,8 +16,8 @@
  * whole time you're waiting, and drops to 40 € the moment you mark it
  * Resolved.
  *
- * Pure module (no db import) so the derivation layer and the UI share one
- * definition.
+ * This is the spending value. Account balances use the original debit and
+ * the repayment's receiving account/date (see repayment.js).
  */
 
 /** Paid-back only applies to reimbursable expenses. */

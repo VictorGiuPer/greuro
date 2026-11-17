@@ -18,11 +18,13 @@ import {
   fromDateInputValue,
   toAmountInputValue,
   formatAmount,
+  formatDate,
 } from '../lib/format'
 import { evaluate } from '../lib/calc'
 import { evaluateOwed } from '../lib/owed'
 import SegmentedPill from './SegmentedPill'
 import Sheet from './ui/Sheet'
+import RepaymentDialog from './RepaymentDialog'
 import Select from './ui/Select'
 import Collapse from './ui/Collapse'
 import AmountCalcInput from './AmountCalcInput'
@@ -52,6 +54,8 @@ function emptyForm() {
     owedAmount: '',
     paidBackNote: '',
     resolved: false,
+    repaymentAccountId: null,
+    repaidAt: null,
   }
 }
 
@@ -72,7 +76,9 @@ function formFromTx(tx) {
     reimbursable: Boolean(tx.reimbursable),
     owedAmount: tx.owedAmount ? toAmountInputValue(tx.owedAmount) : '',
     paidBackNote: tx.paidBackNote || '',
-    resolved: Boolean(tx.resolved),
+    resolved: tx.type === 'expense' && Boolean(tx.reimbursable) && Boolean(tx.resolved),
+    repaymentAccountId: tx.repaymentAccountId ?? null,
+    repaidAt: tx.repaidAt ?? null,
   }
 }
 
@@ -94,6 +100,8 @@ export default function TransactionForm({
   const [error, setError] = useState('')
   const [confirmDelete, setConfirmDelete] = useState(false)
   const [saving, setSaving] = useState(false)
+  const [repaymentOpen, setRepaymentOpen] = useState(false)
+  const saveLock = useRef(false)
   // Inline quick-create: null | 'account' | 'from' | 'to' | 'category'
   const [mini, setMini] = useState(null)
   // Autofill memory: recent distinct descriptions matching what's typed.
@@ -119,6 +127,7 @@ export default function TransactionForm({
     // share/notification auto-fill). Only seeds the amount, nothing else.
     if (!editingTx && prefillAmount) base.amount = toAmountInputValue(prefillAmount)
     setForm(base)
+    setRepaymentOpen(false)
     setConflict(null)
     setPendingDelete(false)
     readBudget().then(setBudget).catch((e) => setError(e.message))
@@ -186,7 +195,15 @@ export default function TransactionForm({
     }))
   }
 
-  const set = (patch) => setForm((f) => ({ ...f, ...patch }))
+  const set = (patch) => setForm((f) => {
+    const next = { ...f, ...patch }
+    if (!next.resolved || !next.reimbursable || next.type !== 'expense') {
+      next.resolved = false
+      next.repaymentAccountId = null
+      next.repaidAt = null
+    }
+    return next
+  })
 
   // Categories filtered to the kind matching the current type.
   const visibleCategories = useMemo(() => {
@@ -205,14 +222,15 @@ export default function TransactionForm({
   const fundingPreview = useMemo(() => {
     if (!budget || form.type !== 'expense' || !form.goalId || netPreview <= 0) return null
     try {
-      const fields = { type: 'expense', goalId: Number(form.goalId), tripId: form.tripId ? Number(form.tripId) : null, amount: amountValue, accountId: Number(form.accountId) || budget.accounts.find((a) => a.usage !== 'investment')?.id, categoryId: Number(form.categoryId) || budget.categories.find((c) => c.kind === 'expense')?.id, date: fromDateInputValue(form.date), reimbursable: form.reimbursable ? 1 : 0, owedAmount: owedValue, resolved: form.resolved ? 1 : 0 }
+      const fields = { type: 'expense', goalId: Number(form.goalId), tripId: form.tripId ? Number(form.tripId) : null, amount: amountValue, accountId: Number(form.accountId) || budget.accounts.find((a) => a.usage !== 'investment')?.id, categoryId: Number(form.categoryId) || budget.categories.find((c) => c.kind === 'expense')?.id, date: fromDateInputValue(form.date), reimbursable: form.reimbursable ? 1 : 0, owedAmount: owedValue, resolved: form.resolved ? 1 : 0, repaymentAccountId: form.repaymentAccountId, repaidAt: form.repaidAt }
       const applied = applyBudgetAction(budget, editingTx ? 'transaction.update' : 'transaction.add', editingTx ? { id: editingTx.id, fields } : fields, { allowShortfall: true })
       return { earmarked: applied.result.fundedAmount || 0, available: Math.max(0, netPreview - (applied.result.fundedAmount || 0)) }
     } catch { return null }
   }, [budget, form, amountValue, owedValue, netPreview, editingTx])
 
   function toggleResolved() {
-    set({ resolved: !form.resolved })
+    if (form.resolved) set({ resolved: false })
+    else setRepaymentOpen(true)
   }
 
   // What the collapsed "Optional" header advertises, so a set tag is never
@@ -278,11 +296,13 @@ export default function TransactionForm({
   }
 
   async function handleSave(releases = []) {
+    if (saveLock.current) return
     const msg = validate()
     if (msg) {
       setError(msg)
       return
     }
+    saveLock.current = true
     setSaving(true)
     const payload = {
       type: form.type,
@@ -302,6 +322,8 @@ export default function TransactionForm({
       owedAmount: form.owedAmount.trim() ? owedValue : 0,
       paidBackNote: form.paidBackNote,
       resolved: form.reimbursable && form.resolved ? 1 : 0,
+      repaymentAccountId: form.repaymentAccountId,
+      repaidAt: form.repaidAt,
       // Preserve the adjustment flag across edits.
       isAdjustment: isAdjustment ? 1 : 0,
     }
@@ -313,6 +335,7 @@ export default function TransactionForm({
       if (error.code === 'RELEASE_REQUIRED') setConflict(error.details)
       setError(error.message || 'Could not save the transaction. Please try again.')
     } finally {
+      saveLock.current = false
       setSaving(false)
     }
   }
@@ -366,7 +389,8 @@ export default function TransactionForm({
     mini === 'category' ? 'Add Category' : mini ? 'Add Account' : null
 
   return (
-    <Sheet open={open} onClose={onClose} label={isEdit ? 'Edit transaction' : 'New transaction'}>
+    <>
+      <Sheet open={open} onClose={onClose} label={isEdit ? 'Edit transaction' : 'New transaction'}>
       {mini ? (
             // ---- Inline quick-create sub-form ----
             <>
@@ -678,6 +702,10 @@ export default function TransactionForm({
                             )}
 
                           </div>
+                          {form.resolved && <p className="text-xs text-txt-secondary">
+                            Received into {accounts.find((a) => a.id === Number(form.repaymentAccountId ?? form.accountId))?.name ?? 'Original account'}
+                            {form.repaidAt != null ? ` · ${formatDate(form.repaidAt)}` : ''}
+                          </p>}
                           <p className="text-xs leading-snug text-txt-muted">
                             {form.resolved
                               ? `Resolved — counts as ${formatAmount(netPreview)} now that ${formatAmount(owedValue)} came back.`
@@ -716,6 +744,14 @@ export default function TransactionForm({
               )}
             </>
           )}
-    </Sheet>
+      </Sheet>
+      {open && repaymentOpen && <RepaymentDialog
+        entries={[{ accountId: Number(form.accountId), owedAmount: owedValue }]} accounts={accounts}
+        onClose={() => setRepaymentOpen(false)}
+        onConfirm={(accountId) => {
+          set({ resolved: true, repaymentAccountId: accountId ?? (Number(form.accountId) || null), repaidAt: null })
+          setRepaymentOpen(false)
+        }} />}
+    </>
   )
 }

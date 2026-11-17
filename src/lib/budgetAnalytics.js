@@ -1,4 +1,4 @@
-import { balancesFor, allocationHistory, savingsPool, goalProgress, legacyProgress, savingTime, excluded, monthKey, cents, money } from './savings.js'
+import { balancesFor, accountFlow, periodAllocation, allocationHistory, savingsPool, goalProgress, legacyProgress, savingTime, excluded, monthKey, cents, money } from './savings.js'
 import { effectiveAmount } from './txAmount.js'
 import { projectBands, referencePoints } from './forecast.js'
 import { groupOwedTransactions } from './owed.js'
@@ -31,15 +31,9 @@ export function budgetAnalytics(data, options = {}) {
   const worth = (at) => [...balancesFor(data, at).values()].reduce((s, n) => s + n, 0)
   const settings = { ...SETTINGS_DEFAULTS, ...Object.fromEntries(data.settings.map((s) => [s.key, s.value])) }
   const categories = data.categories.map((c) => ({ ...c, total: money(inRange.filter((t) => t.categoryId === c.id && t.type === c.kind).reduce((s, t) => s + cents(effectiveAmount(t)), 0)) }))
-  const accountFlows = data.accounts.map((account) => {
-    let inflow = 0, outflow = 0
-    for (const tx of inRange) {
-      const amount = cents(effectiveAmount(tx))
-      if ((tx.type === 'income' && tx.accountId === account.id) || (tx.type === 'transfer' && tx.toAccountId === account.id)) inflow += amount
-      if ((tx.type === 'expense' && tx.accountId === account.id) || (tx.type === 'transfer' && tx.fromAccountId === account.id)) outflow += amount
-    }
-    return { ...account, balance: balances.get(account.id), cashFlow: { inflow: money(inflow), outflow: money(outflow), net: money(inflow - outflow) } }
-  })
+  const accountFlows = data.accounts.map((account) => ({
+    ...account, balance: balances.get(account.id), cashFlow: accountFlow(data, account.id, { from, to }),
+  }))
   const trips = data.trips.map((trip) => {
     const purchases = data.transactions.filter((t) => t.date <= asOf && t.tripId === trip.id && t.type === 'expense' && !excluded(t, data))
     const total = money(purchases.reduce((s, t) => s + cents(effectiveAmount(t)), 0))
@@ -61,7 +55,7 @@ export function budgetAnalytics(data, options = {}) {
   const owed = groupOwedTransactions(historic.transactions)
   return {
     asOf, timeZone, range: { from, to }, records: data, settings, accounts: accountFlows, categories,
-    pool: savingsPool(data), netWorth: worth(asOf), totals,
+    pool: savingsPool(data), netWorth: worth(asOf), totals, incomeLeft: periodAllocation(data, { from, to }).savings,
     spending: categories.filter((c) => c.kind === 'expense' && c.total !== 0).sort((a, b) => b.total - a.total),
     report: { totals, prevTotals: { income: previousIncome, expense: previousExpense, net: previousIncome - previousExpense }, delta: { income: totals.income - previousIncome, expense: totals.expense - previousExpense, net: totals.net - previousIncome + previousExpense }, netWorthStart: worth(from - 1), netWorthEnd: worth(to), netWorthChange: worth(to) - worth(from - 1) },
     trips, goals, allocation, average: allocation.at(-1), owed,

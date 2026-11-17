@@ -1,6 +1,7 @@
 import { db } from './db'
 import { monthRange } from '../lib/dates'
 import { effectiveAmount } from '../lib/txAmount'
+import { balancesFor, accountFlow } from '../lib/savings'
 
 /**
  * Derivation layer — every dashboard/report number is computed from
@@ -21,38 +22,10 @@ import { effectiveAmount } from '../lib/txAmount'
  * UIs that want "amount owed" for a liability display −balance.
  */
 
-function startingValue(account) {
-  const start = Number(account.startingBalance) || 0
-  return account.type === 'liability' ? -start : start
-}
-
-function applyTx(balances, t) {
-  // Net of any reimbursement — the money that came back really did return.
-  const amt = effectiveAmount(t)
-  if (t.type === 'expense') {
-    if (balances.has(t.accountId)) balances.set(t.accountId, balances.get(t.accountId) - amt)
-  } else if (t.type === 'income') {
-    if (balances.has(t.accountId)) balances.set(t.accountId, balances.get(t.accountId) + amt)
-  } else if (t.type === 'transfer') {
-    if (balances.has(t.fromAccountId))
-      balances.set(t.fromAccountId, balances.get(t.fromAccountId) - amt)
-    if (balances.has(t.toAccountId)) balances.set(t.toAccountId, balances.get(t.toAccountId) + amt)
-  }
-}
-
-/**
- * Signed balance per account as of `atDateMs` (inclusive; default: all time).
- * @returns {Promise<Map<number, number>>} accountId -> signed balance
- */
+/** Signed balances, including repayments received after the expense date. */
 export async function accountBalances(atDateMs = null) {
-  const accounts = await db.accounts.toArray()
-  const balances = new Map(accounts.map((a) => [a.id, startingValue(a)]))
-  const txs =
-    atDateMs == null
-      ? await db.transactions.toArray()
-      : await db.transactions.where('date').belowOrEqual(atDateMs).toArray()
-  for (const t of txs) applyTx(balances, t)
-  return balances
+  const [accounts, transactions] = await Promise.all([db.accounts.toArray(), db.transactions.toArray()])
+  return balancesFor({ accounts, transactions }, atDateMs ?? Infinity)
 }
 
 /** Net worth (Σ signed balances) as of `atDateMs` (default: now). */
@@ -95,21 +68,8 @@ function isStatExcluded(t, excludedCats) {
  * @returns {{ inflow: number, outflow: number, net: number }}
  */
 export async function cashFlow({ accountId, from, to }) {
-  const [txs, excluded] = await Promise.all([txInRange(from, to), excludedCategoryIds()])
-  let inflow = 0
-  let outflow = 0
-  for (const t of txs) {
-    // Balance adjustments / balance-only categories don't count as flow.
-    if (isStatExcluded(t, excluded)) continue
-    const amt = effectiveAmount(t)
-    if (t.type === 'income' && t.accountId === accountId) inflow += amt
-    else if (t.type === 'expense' && t.accountId === accountId) outflow += amt
-    else if (t.type === 'transfer') {
-      if (t.toAccountId === accountId) inflow += amt
-      if (t.fromAccountId === accountId) outflow += amt
-    }
-  }
-  return { inflow, outflow, net: inflow - outflow }
+  const [transactions, categories] = await Promise.all([db.transactions.toArray(), db.categories.toArray()])
+  return accountFlow({ transactions, categories }, accountId, { from, to })
 }
 
 /**

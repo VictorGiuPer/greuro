@@ -9,6 +9,7 @@ import { outstandingAmount } from '../lib/txAmount'
 import { formatAmount, formatDate } from '../lib/format'
 import Collapse from '../components/ui/Collapse'
 import TransactionForm from '../components/TransactionForm'
+import RepaymentDialog from '../components/RepaymentDialog'
 
 export default function Owed() {
   const [rows, setRows] = useState([])
@@ -18,6 +19,7 @@ export default function Owed() {
   const [ready, setReady] = useState(false)
   const [error, setError] = useState('')
   const [busy, setBusy] = useState(false)
+  const [resolving, setResolving] = useState(null)
   const locked = useRef(false)
   const [undo, setUndo] = useState(null)
   const [editingTx, setEditingTx] = useState(null)
@@ -40,14 +42,16 @@ export default function Owed() {
   const pending = groups.filter((g) => g.outstanding > 0)
   const total = groups.reduce((sum, g) => sum + g.outstandingCents, 0) / 100
 
-  async function resolve(entries) {
+  async function resolve(repaymentAccountId) {
+    const entries = resolving
     if (locked.current) return
     locked.current = true
     setBusy(true)
     setError('')
     try {
-      const changes = await resolveOwedTransactions(entries.map((t) => t.id))
+      const changes = await resolveOwedTransactions(entries.map((t) => t.id), { repaymentAccountId })
       if (changes.length) setUndo(changes)
+      setResolving(null)
       await load()
     } catch (e) {
       setError(e.message || 'Could not resolve these entries. Please try again.')
@@ -110,7 +114,7 @@ export default function Owed() {
         </div>}
 
         <div className="mx-3 mt-3 space-y-3">
-          {pending.map((group) => <OwedGroup key={group.key} group={group} busy={busy} onResolve={resolve} onEdit={setEditingTx} />)}
+          {pending.map((group) => <OwedGroup key={group.key} group={group} busy={busy} onResolve={(entries) => { setError(''); setResolving(entries) }} accounts={accounts} onEdit={setEditingTx} />)}
         </div>
 
         <section className="mx-3 mt-6 overflow-hidden rounded-card border border-hairline bg-card">
@@ -123,11 +127,14 @@ export default function Owed() {
             <div id="owed-history" className="space-y-3 border-t border-hairline p-3">
               <p className="text-xs text-txt-muted">All outstanding and resolved entries, by original transaction date.</p>
               {groups.length === 0 && <p className="py-4 text-sm text-txt-secondary">No owed history yet.</p>}
-              {groups.map((group) => <OwedGroup key={group.key} group={group} history busy={busy} onResolve={resolve} onEdit={setEditingTx} />)}
+              {groups.map((group) => <OwedGroup key={group.key} group={group} history busy={busy} onResolve={(entries) => { setError(''); setResolving(entries) }} accounts={accounts} onEdit={setEditingTx} />)}
             </div>
           </Collapse>
         </section>
       </>}
+
+      {resolving && <RepaymentDialog entries={resolving} accounts={accounts} busy={busy} error={error}
+        onClose={() => { if (!busy) { setResolving(null); setError('') } }} onConfirm={resolve} />}
 
       <TransactionForm open={Boolean(editingTx)} editingTx={editingTx}
         onClose={() => setEditingTx(null)} onSaved={handleSaved}
@@ -136,7 +143,7 @@ export default function Owed() {
   )
 }
 
-function OwedGroup({ group, history = false, busy, onResolve, onEdit }) {
+function OwedGroup({ group, history = false, busy, onResolve, onEdit, accounts }) {
   const [open, setOpen] = useState(false)
   const id = `${history ? 'history' : 'pending'}-owed-${group.key ? `name-${encodeURIComponent(group.key)}` : 'unspecified'}`
   const entries = history ? group.transactions : group.transactions.filter((t) => outstandingAmount(t) > 0)
@@ -166,7 +173,7 @@ function OwedGroup({ group, history = false, busy, onResolve, onEdit }) {
               className="min-h-[72px] min-w-0 flex-1 py-3 text-left disabled:opacity-50">
               <p className="break-words text-sm font-medium text-txt-primary">{tx.description || 'Expense'}</p>
               <p className="mt-1 text-xs text-txt-muted">{formatDate(tx.date)} · {formatAmount(tx.owedAmount)} owed</p>
-              {history && <p className={`mt-1 text-xs ${tx.resolved ? 'text-accent' : 'text-txt-secondary'}`}>{tx.resolved ? 'Resolved' : 'Outstanding'}</p>}
+              {history && <p className={`mt-1 text-xs ${tx.resolved ? 'text-accent' : 'text-txt-secondary'}`}>{tx.resolved ? `Resolved · ${accounts.find((a) => a.id === (tx.repaymentAccountId ?? tx.accountId))?.name ?? 'Original account'}${tx.repaidAt != null ? ` · ${formatDate(tx.repaidAt)}` : ''}` : 'Outstanding'}</p>}
             </button>
             {outstandingAmount(tx) > 0 && <button type="button" disabled={busy} onClick={() => onResolve([tx])}
               aria-label={`Resolve ${tx.description || 'expense'} owed by ${group.name}`}

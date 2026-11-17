@@ -8,9 +8,7 @@ import {
   setSetting,
   spendingByCategory,
   incomeExpenseTotals,
-  cashFlow,
   accountBalances,
-  accountUsage,
   getActiveTrips,
   computeTripSpend,
 } from '../db'
@@ -21,7 +19,9 @@ import PeriodPicker from '../components/dashboard/PeriodPicker'
 import SpendingDonut from '../components/dashboard/SpendingDonut'
 import SpendingFocus from '../components/dashboard/SpendingFocus'
 import NetEarningsCard from '../components/dashboard/NetEarningsCard'
-import CashFlowCard from '../components/dashboard/CashFlowCard'
+import IncomeLeftCard from '../components/dashboard/IncomeLeftCard'
+import { readBudget } from '../db/budgetActions'
+import { periodAllocation } from '../lib/savings'
 import TripCard from '../components/dashboard/TripCard'
 import MonthlyReport from '../components/MonthlyReport'
 import Settings from '../components/settings/Settings'
@@ -37,7 +37,7 @@ function localMonthKey(date = new Date()) {
 
 /**
  * Overview tab — everything derived live from transactions for the selected
- * period: spending donut, net earnings, per-account cash flow, and the
+ * period: spending donut, net earnings, income left, and the
  * forward net-worth forecast.
  */
 export default function Dashboard({ prefillAmount, onPrefillConsumed, user, onSignOut }) {
@@ -69,7 +69,7 @@ export default function Dashboard({ prefillAmount, onPrefillConsumed, user, onSi
 
   const [spending, setSpending] = useState([])
   const [totals, setTotals] = useState({ income: 0, expense: 0, net: 0 })
-  const [flow, setFlow] = useState(null)
+  const [incomeLeft, setIncomeLeft] = useState(0)
   const [balances, setBalances] = useState(null)
 
   const range = useMemo(
@@ -158,54 +158,28 @@ export default function Dashboard({ prefillAmount, onPrefillConsumed, user, onSi
     if (prefillAmount != null) setTxFormOpen(true)
   }, [prefillAmount])
 
-  // The main everyday account (a persisted tag) — default for cash flow +
-  // savings; falls back to the first active account.
-  const mainAccountId = useMemo(() => {
-    if (!settings) return null
-    const stored = settings.mainAccountId
-    if (stored != null && accounts.some((a) => a.id === stored)) return stored
-    const firstActive = accounts.find((a) => accountUsage(a) === 'active')
-    return firstActive?.id ?? accounts[0]?.id ?? null
-  }, [settings, accounts])
-
-  // The Cash Flow card's account: explicit choice, else main account.
-  const cashFlowAccountId = useMemo(() => {
-    if (!settings) return null
-    const stored = settings.cashFlowAccountId
-    if (stored != null && accounts.some((a) => a.id === stored)) return stored
-    return mainAccountId
-  }, [settings, accounts, mainAccountId])
-
   // Period-dependent derivations.
   useEffect(() => {
     let active = true
     ;(async () => {
-      const [sp, tot, bal] = await Promise.all([
+      const [sp, tot, bal, budget] = await Promise.all([
         spendingByCategory(range),
         incomeExpenseTotals(range),
         accountBalances(),
+        readBudget(),
       ])
-      let fl = null
-      if (cashFlowAccountId != null) {
-        fl = await cashFlow({ accountId: cashFlowAccountId, from: range.from, to: range.to })
-      }
       if (!active) return
       setSpending(sp)
       setTotals(tot)
-      setFlow(fl)
+      setIncomeLeft(periodAllocation(budget, range).savings)
       setBalances(bal)
     })()
     return () => {
       active = false
     }
-  }, [range, cashFlowAccountId, refreshToken])
+  }, [range, refreshToken])
 
   const categoriesById = useMemo(() => new Map(categories.map((c) => [c.id, c])), [categories])
-
-  async function changeCashFlowAccount(id) {
-    await setSetting('cashFlowAccountId', id)
-    setSettingsState((s) => ({ ...s, cashFlowAccountId: id }))
-  }
 
   function closeTxForm() {
     setTxFormOpen(false)
@@ -317,12 +291,7 @@ export default function Dashboard({ prefillAmount, onPrefillConsumed, user, onSi
 
         <div className="grid grid-cols-2 gap-4">
           <NetEarningsCard totals={totals} />
-          <CashFlowCard
-            accounts={accounts}
-            accountId={cashFlowAccountId}
-            onAccountChange={changeCashFlowAccount}
-            flow={flow}
-          />
+          <IncomeLeftCard amount={incomeLeft} />
         </div>
 
         <TripCard

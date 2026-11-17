@@ -22,15 +22,15 @@ export async function getOwedNameSuggestions(prefix, limit = 4) {
 }
 
 // One database transaction = one cloud save, with rollback if it fails.
-export async function resolveOwedTransactions(ids) {
+export async function resolveOwedTransactions(ids, { repaymentAccountId = null } = {}) {
   return db.transaction('rw', db.tables, async () => {
     const changes = []
     const updatedAt = Date.now()
     for (const id of new Set(ids)) {
       const row = await db.transactions.get(id)
       if (!row || outstandingAmount(row) <= 0) continue
-      await updateTransaction(id, { resolved: 1, updatedAt })
-      changes.push({ id, resolved: row.resolved ?? 0, updatedAt: (await db.transactions.get(id)).updatedAt })
+      await updateTransaction(id, { resolved: 1, repaymentAccountId: repaymentAccountId ?? row.accountId, repaidAt: updatedAt })
+      changes.push({ id, resolved: row.resolved ?? 0, repaymentAccountId: row.repaymentAccountId ?? null, repaidAt: row.repaidAt ?? null, updatedAt: (await db.transactions.get(id)).updatedAt })
     }
     return changes
   })
@@ -45,7 +45,7 @@ export async function undoOwedResolution(changes) {
       }
     }
     for (const change of changes) {
-      await updateTransaction(change.id, { resolved: change.resolved, updatedAt: Date.now() })
+      await updateTransaction(change.id, { resolved: change.resolved, repaymentAccountId: change.repaymentAccountId, repaidAt: change.repaidAt })
     }
   })
 }

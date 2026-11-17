@@ -121,3 +121,18 @@ describe('complete MCP budget tools', () => {
     expect(state.data.goals[0].earmarked).toBe(250)
   })
 })
+
+
+it('resolves into a different account and exposes the shared income-left metric', async () => {
+  const { call, state } = fixture()
+  await call('add_transactions', { transactions: [{ type: 'expense', amount: 60, date: 1000, accountId: 2, categoryId: 1, goalId: 1, reimbursable: 1, owedAmount: 30 }], expectedUpdatedAt: state.revision })
+  const resolved = await call('update_transaction', { id: 1, fields: { resolved: 1, repaymentAccountId: 1 }, expectedUpdatedAt: state.revision })
+  expect(resolved.isError).toBeUndefined()
+  expect(state.data.transactions).toHaveLength(1)
+  expect(state.data.transactions[0]).toMatchObject({ resolved: 1, repaymentAccountId: 1 })
+  const result = await call('get_financial_data', { from: 0, to: Date.now(), asOf: Date.now() })
+  expect(result.value.accounts.find((a: any) => a.id === 1).balance).toBe(2030)
+  expect(result.value.accounts.find((a: any) => a.id === 2).balance).toBe(140)
+  expect(result.value.incomeLeft).toBe(-30)
+  expect(result.value.totals.income).toBe(0)
+})
