@@ -9,3 +9,7 @@ supabase/.temp/
 
 # Local verification caches and screenshots
 .test-tmp/
+
+# Local-only files
+*.fydb
+.claude/settings.local.json
